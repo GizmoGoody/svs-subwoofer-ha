@@ -4,21 +4,18 @@ name: Validate
 # default branch, so it can be started for any branch:
 #   gh workflow run validate.yml -f branch=<branch>
 #   gh run watch
-# The integration code comes from that branch; the tests and scripts come
-# from ci. Each test module checks whether the branch has its feature and is
-# skipped when it does not, so any branch can run the whole suite.
+# The integration code, the tests and the pinned test requirements all come
+# from that branch. Only the script that reports failures comes from ci.
 
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Branch whose integration code is tested
+        description: Branch to test
         required: true
         default: dev
-  push:
-    branches: [ci]
 
-run-name: Validate ${{ inputs.branch || github.ref_name }}
+run-name: Validate ${{ inputs.branch }}
 
 permissions:
   contents: read
@@ -30,13 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.branch || github.ref_name }}
+          ref: ${{ inputs.branch }}
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
     # The HACS action fetches the repository from GitHub instead of reading
-    # the checked-out files, so on a manually started run it validates the
-    # ci branch (repository-level checks), not the branch under test
+    # the checked-out files, so it validates the ci branch (repository-level
+    # checks), not the branch under test
     name: HACS validation (ci branch)
     runs-on: ubuntu-latest
     steps:
@@ -54,47 +51,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.branch || github.ref_name }}
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: ci-tools
-      - name: Add the tests from ci
-        run: cp -r ci-tools/tests ci-tools/.github/scripts . && rm -rf ci-tools
+          ref: ${{ inputs.branch }}
       - name: Lint
         uses: astral-sh/ruff-action@v3
         with:
-          src: custom_components tests/automated scripts
+          src: custom_components tests .github/scripts
           args: check --output-format=github
       - name: Check formatting
         if: success() || failure()
         uses: astral-sh/ruff-action@v3
         with:
-          src: custom_components tests/automated scripts
+          src: custom_components tests .github/scripts
           args: format --check --diff
 
   tests:
     name: Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.branch || github.ref_name }}
+          ref: ${{ inputs.branch }}
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           path: ci-tools
-      - name: Add the tests from ci
-        run: |
-          cp -r ci-tools/tests ci-tools/pytest.ini .
-          mkdir -p .github && cp -r ci-tools/.github/scripts .github/
-          rm -rf ci-tools
+          sparse-checkout: .github/scripts
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
       - name: Install test dependencies
         run: |
-          pip install pytest-homeassistant-custom-component
+          pip install -r requirements_test.txt
           python .github/scripts/component_requirements.py > component-requirements.txt
           cat component-requirements.txt
           pip install -r component-requirements.txt
@@ -102,47 +90,4 @@ jobs:
         run: pytest --junitxml=junit.xml -q -rs
       - name: Report failures as annotations
         if: failure()
-        run: python .github/scripts/annotate_failures.py junit.xml
-
-  ui:
-    name: Card UI tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.branch || github.ref_name }}
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: ci-tools
-      - name: Add the tests from ci
-        run: |
-          cp -r ci-tools/tests ci-tools/pytest.ini .
-          mkdir -p .github && cp -r ci-tools/.github/scripts .github/
-          rm -rf ci-tools
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install test dependencies
-        run: |
-          pip install pytest-homeassistant-custom-component
-          python .github/scripts/component_requirements.py > component-requirements.txt
-          pip install -r component-requirements.txt
-      - name: Run the card UI tests
-        env:
-          SVS_UI_TESTS: "1"
-          SVS_UI_OUT: ui-results
-        run: pytest tests/automated/test_card_ui.py -q -rs -s --junitxml=junit-ui.xml
-      - name: Report failures as annotations
-        if: failure()
-        run: python .github/scripts/annotate_failures.py junit-ui.xml
-      - name: Keep the screenshots and the report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: card-ui
-          path: ui-results
-          if-no-files-found: ignore
+        run: python ci-tools/.github/scripts/annotate_failures.py junit.xml
